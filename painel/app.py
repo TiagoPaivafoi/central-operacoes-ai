@@ -38,10 +38,12 @@ import midia
 import atendimento
 import padrao_visual as pv
 import publicador
+import prompts_agentes as pa
 importlib.reload(midia)          # pegam mudanças dos arquivos sem reiniciar o painel
 importlib.reload(pv)
 importlib.reload(publicador)
 importlib.reload(atendimento)
+importlib.reload(pa)
 from meta import Meta, MetaErro
 from banco import Banco, parse_data, validar_agendamento
 
@@ -93,6 +95,9 @@ FORMATO_CARROSSEL = "Carrossel Estratégico"
 FORMATO_DB = {"Arte Estática": "image", "Carrossel Estratégico": "carousel",
               "Roteiro de Vídeo Curto": "video", "Texto Direto": "text"}
 TONS = ["Vendedor & Agressivo", "Educativo & Consultivo", "Informativo & Noticioso", "Premium & Exclusivo"]
+if (pa.OBJETIVOS, pa.CANAIS, pa.FORMATOS, pa.TONS) != (OBJETIVOS, CANAIS, FORMATOS, TONS):
+    st.warning("As listas de canal/formato/tom/objetivo do app.py e do prompts_agentes.py estão diferentes. "
+               "O organizador de pedidos pode escolher opções que o painel não tem.")
 POSICOES = {"Canto Inferior Direito (Recomendado)": "bottom_right", "Canto Superior Direito": "top_right",
             "Canto Inferior Esquerdo": "bottom_left", "Canto Superior Esquerdo": "top_left"}
 STATUS_EMPRESA = {"active": "Ativa", "onboarding": "Em implantação", "paused": "Pausada", "archived": "Arquivada"}
@@ -416,12 +421,9 @@ def para_jpeg(imagem: Image.Image, qualidade: int = 92) -> bytes:
 # Geração de conteúdo (Gemini)
 # ==========================================================================
 def montar_prompt(empresa: dict, briefing: str, texto_docs: str, canal: str, formato: str,
-                  tom_campanha: str, tema: str, publico: str, objetivo: str = "") -> str:
-    extras = ""
-    if empresa.get("tone_of_voice"):
-        extras += f"\n**TOM DE VOZ DA MARCA:**\n{empresa['tone_of_voice']}\n"
-    if empresa.get("business_rules"):
-        extras += f"\n**REGRAS E RESTRIÇÕES (OBRIGATÓRIO RESPEITAR):**\n{empresa['business_rules']}\n"
+                  tom_campanha: str, tema: str, publico: str, objetivo: str = "",
+                  briefing_campanha: str = "", ressalvas: str = "") -> str:
+    """Agente 2 (Diretor de campanha). O texto fica em prompts_agentes.py; a saída JSON é a mesma de antes."""
     bloco_wa, campo_wa = "", ""
     if objetivo == OBJ_WHATSAPP:
         bloco_wa = ("- OBJETIVO: levar o público a CLICAR e iniciar uma conversa no WhatsApp da empresa para "
@@ -444,44 +446,21 @@ def montar_prompt(empresa: dict, briefing: str, texto_docs: str, canal: str, for
                         '    {"papel": "conteudo", "texto_na_arte": "...", "cena": "...", "prompt_imagem": "..."},\n'
                         '    {"papel": "cta", "texto_na_arte": "...", "cena": "...", "prompt_imagem": "..."}\n'
                         f'  ]  (exatamente {pv.SLIDES_PADRAO} itens: 1 capa, {pv.SLIDES_PADRAO - 2} de conteudo e 1 cta)')
-    return f"""
-Você é o Diretor Executivo de Marketing da marca **{empresa['name']}**.
-Crie o conteúdo completo para a campanha.
+    if not ressalvas and pa.eh_setor_credito(cfg(empresa, "nicho"), tema, briefing_campanha):
+        ressalvas = pa.RESSALVA_CREDITO
+    return pa.montar_prompt_diretor(
+        empresa, briefing_institucional=briefing, briefing_campanha=briefing_campanha, documentos=texto_docs,
+        cores=cores_da_empresa(empresa), canal=canal, formato=formato, tom_campanha=tom_campanha, tema=tema,
+        publico=publico, objetivo=objetivo, ressalvas=ressalvas, bloco_whatsapp=bloco_wa,
+        bloco_arte=pv.bloco_redator_prompts(), regras_legenda=pv.REGRAS_LEGENDA, bloco_slides=bloco_slides,
+        campo_whatsapp=campo_wa, campo_slides=campo_slides).strip()
 
-**DIRETRIZES E BRIEFING DA EMPRESA:**
-{briefing or 'Sem briefing cadastrado.'}
-{extras}
-**PALETA DE CORES DA MARCA:**
-{cores_da_empresa(empresa)}
 
-**CONTEÚDO DOS DOCUMENTOS ANEXADOS:**
-{texto_docs if texto_docs else 'Nenhum documento anexado.'}
-
-**PARÂMETROS DA CAMPANHA:**
-- Canal: {canal}
-- Formato: {formato}
-- Tom de voz da campanha: {tom_campanha}
-- Tema: {tema}
-- Público: {publico or 'Público principal da marca'}
-{bloco_wa}
-- RESSALVAS OBRIGATÓRIAS: se as regras da marca exigirem uma ressalva (ex.: "sujeito a análise de crédito") sempre que \
-houver menção a crédito, simulação ou valores, inclua-a em TODAS as legendas (e no texto do último slide do carrossel, \
-se couber) e não prometa aprovação, taxa ou prazo.
-{pv.bloco_redator_prompts()}
-{pv.REGRAS_LEGENDA}
-{bloco_slides}Responda SOMENTE com um JSON válido, neste formato exato:
-{{
-  "conceito_visual": "descrição curta do conceito visual, em português",
-  "prompt_imagem": "prompt detalhado EM INGLÊS para gerar a imagem, usando as cores da marca, seguindo o PADRÃO DE ARTE, sem texto escrito na imagem e sem logotipos",
-  "prompt_video": "roteiro do vídeo em português seguindo o PADRÃO DE VÍDEO: cenário, pessoa, luz, câmera, fala exata entre aspas, direção do olhar e para onde aponta",
-  "legendas": [
-    {{"titulo": "Conversão e Urgência", "texto": "legenda pronta para publicar"}},
-    {{"titulo": "Educativa e Proposta de Valor", "texto": "legenda pronta para publicar"}},
-    {{"titulo": "Curta e Focada em Engajamento", "texto": "legenda pronta para publicar"}}
-  ],
-  "hashtags": ["#exemplo1", "#exemplo2"]{campo_wa}{campo_slides}
-}}
-""".strip()
+def chamar_agente_json(prompt: str, temperatura: float) -> str:
+    """Uma chamada de texto do Gemini pedindo JSON (usada pelos agentes 1 e 3). Devolve o texto cru."""
+    config = types.GenerateContentConfig(response_mime_type="application/json", temperature=temperatura)
+    resposta = gerar_texto(prompt, config)
+    return (resposta.text or "") if resposta else ""
 
 
 def interpretar_conteudo(texto: str):
@@ -606,8 +585,12 @@ def gerar_imagem(prompt: str, vertical: bool):
 st.sidebar.title("🚀 Central de Operações AI")
 st.sidebar.caption("Painel interno da agência")
 
-PAGINAS = ["☀️ Campanha de energia", "📊 Criar campanha", "🗂️ Fila de posts", "💬 Atendimento", "📈 Métricas", "🏢 Empresas", "🧾 Logs"]
+PAGINAS = ["📊 Criar campanha", "🗂️ Fila de posts", "💬 Atendimento", "📈 Métricas e logs", "🏢 Empresas"]
 pagina = st.sidebar.radio("Menu", PAGINAS)
+with st.sidebar.expander("🧰 Ferramentas pausadas"):
+    if st.checkbox("☀️ Abrir a Campanha de energia (Genial)", key="abrir_energia",
+                   help="Campanha parada. Fica aqui para não ocupar o menu."):
+        pagina = "☀️ Campanha de energia"
 
 empresas = db.listar_empresas()
 empresa = None
@@ -646,6 +629,93 @@ def bloco_logo(e: dict, onde: str) -> None:
                     st.error(f"Não foi possível salvar a logo: {erro_seguro(err)}")
 
 
+def _logo_como_png(arq) -> bytes | None:
+    try:
+        return preparar_logo(arq)
+    except Exception as err:  # noqa: BLE001
+        st.error(f"Não consegui ler a logo: {erro_seguro(err)}")
+        return None
+
+
+def assistente_cadastro(chave: str, nome: str, logo_bytes, aceita_logo: bool) -> None:
+    """Agente 3: lê o material da empresa (+ cores da logo, sem IA) e preenche o formulário logo abaixo.
+    Nada é salvo aqui: a equipe confere os campos e clica em Salvar/Cadastrar."""
+    sug = st.session_state.get(chave)
+    with st.expander("✨ Preencher com IA (cole o material da empresa)", expanded=not sug):
+        st.caption("Cole o texto do site, a bio e alguns posts do Instagram, anotações… e/ou envie documentos. "
+                   "As cores vêm da logo (cálculo no próprio painel, sem custo). Custo da IA: centavos por clique.")
+        material = st.text_area("Material da empresa", height=180, key=f"{chave}_material",
+                                placeholder="Ex.: Somos a ..., atendemos ..., nossos produtos são ...")
+        docs = st.file_uploader("Documentos (PDF, Word, TXT) — opcional", type=["pdf", "docx", "txt", "md", "csv"],
+                                accept_multiple_files=True, key=f"{chave}_docs")
+        arq_logo = None
+        if aceita_logo:
+            arq_logo = st.file_uploader("Logo (opcional, para tirar as cores)", type=["png", "jpg", "jpeg"],
+                                        key=f"{chave}_logo")
+        elif logo_bytes:
+            st.caption("🎨 As cores serão tiradas da logo atual da empresa.")
+        if st.button("✨ Preencher com IA", type="primary", key=f"{chave}_btn"):
+            partes = [material.strip()] if material.strip() else []
+            for d in docs or []:
+                texto, erro = extrair_texto_documento(d.getvalue(), d.name)
+                if erro:
+                    st.error(erro)
+                if texto:
+                    partes.append(f"--- DOCUMENTO: {d.name} ---\n{texto}")
+            png = _logo_como_png(arq_logo) if arq_logo is not None else logo_bytes
+            cores_logo = []
+            if png:
+                try:
+                    cores_logo = pa.cores_da_logo(png)
+                except Exception as err:  # noqa: BLE001
+                    st.warning(f"Não consegui tirar as cores da logo: {erro_seguro(err)}")
+            if not partes and not cores_logo:
+                st.warning("Cole algum material ou envie um documento/logo.")
+            else:
+                desc_logo = pa.descrever_cores(cores_logo)
+                dados = None
+                if partes:
+                    # na aba Editar, a IA recebe as regras que já existem para não repeti-las
+                    regras_atuais = "" if aceita_logo else ((empresa or {}).get("business_rules") or "")
+                    prompt = pa.montar_prompt_cadastro(nome, "\n\n".join(partes), desc_logo, regras_atuais)
+                    try:
+                        with st.spinner("🧠 Analista de marca lendo o material..."):
+                            dados = pa.interpretar_cadastro(chamar_agente_json(prompt, pa.TEMPERATURA_CADASTRO))
+                        if dados is None:
+                            st.error("A IA não devolveu o perfil no formato esperado. Tente de novo.")
+                    except Exception as err:  # noqa: BLE001
+                        st.error(f"Falha ao chamar a IA: {erro_seguro(err)}")
+                dados = dados or {}
+                briefing = dados.get("briefing_institucional", "")
+                if dados.get("produtos") and briefing:
+                    briefing += "\n\nProdutos e serviços: " + "; ".join(dados["produtos"]) + "."
+                if dados.get("publicos") and briefing:
+                    briefing += "\nPúblicos: " + "; ".join(dados["publicos"]) + "."
+                st.session_state[chave] = {
+                    "nicho": dados.get("nicho", ""), "briefing": briefing, "tom": dados.get("tom_de_voz", ""),
+                    "regras": dados.get("regras_sugeridas", ""),
+                    "cores": desc_logo or dados.get("cores_descricao", ""),
+                    "cores_logo": cores_logo, "faltando": dados.get("faltando", []),
+                    "logo_bytes": png if (aceita_logo and png) else None,
+                }
+                if empresa and partes:
+                    db.registrar_evento(empresa["id"], "ai.brand_profile", f"Assistente de cadastro: {nome[:80]}")
+                st.rerun()
+    if sug:
+        st.success("✨ Sugestões aplicadas nos campos abaixo. Confira, ajuste e clique em **Salvar/Cadastrar**. "
+                   "Nada foi gravado ainda.")
+        if sug.get("cores_logo"):
+            st.markdown("**Cores da logo:** " + " ".join(
+                f"<span style='display:inline-block;width:18px;height:18px;border-radius:4px;background:{c['hex']};"
+                f"border:1px solid #999;vertical-align:middle'></span> {c['nome']} `{c['hex']}`"
+                for c in sug["cores_logo"]), unsafe_allow_html=True)
+        if sug.get("faltando"):
+            st.info("O material não trazia: " + "; ".join(sug["faltando"]))
+        if st.button("↩️ Descartar sugestões", key=f"{chave}_descartar"):
+            st.session_state.pop(chave, None)
+            st.rerun()
+
+
 # ==========================================================================
 # Página: Empresas
 # ==========================================================================
@@ -660,22 +730,28 @@ def pagina_empresas() -> None:
             st.info("Nenhuma empresa cadastrada ainda. Use a aba 'Cadastrar nova'.")
         else:
             e = empresa
+            chave_sug = f"sug_{e['id']}"
+            assistente_cadastro(chave_sug, e["name"], baixar_logo(e.get("logo_url") or ""), aceita_logo=False)
+            sug = st.session_state.get(chave_sug) or {}
+            cores_atual = (e.get("brand_colors") or {}).get("descricao", "")
             with st.form(f"editar_{e['id']}"):
                 c1, c2 = st.columns(2)
                 nome = c1.text_input("Nome da empresa", value=e["name"])
-                nicho = c1.text_input("Nicho / setor", value=cfg(e, "nicho"))
-                cores = c2.text_input("Cores oficiais da marca", value=(e.get("brand_colors") or {}).get("descricao", ""))
+                nicho = c1.text_input("Nicho / setor", value=sug.get("nicho") or cfg(e, "nicho"))
+                cores = c2.text_input("Cores oficiais da marca", value=sug.get("cores") or cores_atual)
                 status = c2.selectbox("Situação", list(STATUS_EMPRESA.keys()),
                                       index=list(STATUS_EMPRESA.keys()).index(e["status"]) if e["status"] in STATUS_EMPRESA else 0,
                                       format_func=lambda s: STATUS_EMPRESA[s])
-                briefing = st.text_area("Briefing institucional", value=cfg(e, "briefing"), height=120)
-                tom = st.text_area("Tom de voz da marca (como a marca fala)", value=e.get("tone_of_voice") or "", height=80)
+                briefing = st.text_area("Briefing institucional", value=sug.get("briefing") or cfg(e, "briefing"),
+                                        height=220 if sug else 120)
+                tom = st.text_area("Tom de voz da marca (como a marca fala)",
+                                   value=sug.get("tom") or e.get("tone_of_voice") or "", height=140 if sug else 80)
                 regras = st.text_area("Regras e restrições (o que NÃO pode ser dito/prometido)",
-                                      value=e.get("business_rules") or "", height=80)
+                                      value=pa.juntar_regras(e.get("business_rules") or "", sug.get("regras", "")),
+                                      height=200 if sug else 80)
                 whatsapp = st.text_input("WhatsApp Business da empresa (com DDD)", value=cfg(e, "whatsapp"),
                                          placeholder="Ex.: 21 99999-9999",
                                          help="Usado nas campanhas de clique para conversar no WhatsApp.")
-                webhook = st.text_input("URL do webhook do n8n (modo antigo, opcional)", value=cfg(e, "n8n_webhook"))
                 salvar = st.form_submit_button("💾 Salvar alterações", type="primary")
             if e.get("logo_url"):
                 logo_atual = baixar_logo(e["logo_url"])
@@ -684,8 +760,12 @@ def pagina_empresas() -> None:
             bloco_logo(e, "empresas")
             if salvar:
                 try:
-                    db.atualizar_empresa(e, nome, nicho, cores, briefing, webhook.strip(), tom, regras, status, whatsapp.strip())
-                    db.registrar_evento(e["id"], "tenant.updated", "Cadastro da empresa atualizado")
+                    # o campo do n8n saiu da tela; o valor antigo (se houver) é mantido como estava
+                    db.atualizar_empresa(e, nome, nicho, cores, briefing, cfg(e, "n8n_webhook"), tom, regras, status,
+                                         whatsapp.strip())
+                    db.registrar_evento(e["id"], "tenant.updated",
+                                        "Cadastro da empresa atualizado" + (" (com sugestões da IA)" if sug else ""))
+                    st.session_state.pop(chave_sug, None)
                     st.success("Empresa atualizada.")
                     time.sleep(0.6)
                     st.rerun()
@@ -693,27 +773,35 @@ def pagina_empresas() -> None:
                     st.error(f"Não foi possível salvar: {erro_seguro(err)}")
 
     with abas[1]:
+        nome_previo = st.text_input("Nome da empresa nova", key="nome_empresa_nova",
+                                    help="Usado pelo assistente e já vem preenchido no formulário abaixo.")
+        assistente_cadastro("sug_nova", nome_previo, None, aceita_logo=True)
+        sug = st.session_state.get("sug_nova") or {}
         with st.form("nova_empresa", clear_on_submit=True):
             c1, c2 = st.columns(2)
-            nome = c1.text_input("Nome da empresa *")
-            nicho = c1.text_input("Nicho / setor")
-            cores = c2.text_input("Cores oficiais da marca")
-            whatsapp = c1.text_input("WhatsApp Business (com DDD)", placeholder="Ex.: 21 99999-9999")
-            webhook = c2.text_input("URL do webhook do n8n (opcional)")
-            briefing = st.text_area("Briefing institucional *", height=120)
-            tom = st.text_area("Tom de voz da marca", height=70)
-            regras = st.text_area("Regras e restrições", height=70)
-            logo = st.file_uploader("Logotipo", type=["png", "jpg", "jpeg"])
+            nome = c1.text_input("Nome da empresa *", value=nome_previo)
+            nicho = c1.text_input("Nicho / setor", value=sug.get("nicho", ""))
+            cores = c2.text_input("Cores oficiais da marca", value=sug.get("cores", ""))
+            whatsapp = c2.text_input("WhatsApp Business (com DDD)", placeholder="Ex.: 21 99999-9999")
+            briefing = st.text_area("Briefing institucional *", value=sug.get("briefing", ""), height=220 if sug else 120)
+            tom = st.text_area("Tom de voz da marca", value=sug.get("tom", ""), height=140 if sug else 70)
+            regras = st.text_area("Regras e restrições", value=sug.get("regras", ""), height=160 if sug else 70)
+            logo = st.file_uploader("Logotipo" + (" (se não escolher, uso a que foi enviada ao assistente)"
+                                                  if sug.get("logo_bytes") else ""), type=["png", "jpg", "jpeg"])
             criar = st.form_submit_button("💾 Cadastrar empresa", type="primary")
         if criar:
             if not nome.strip() or not briefing.strip():
                 st.warning("Preencha pelo menos o nome e o briefing.")
             else:
                 try:
-                    nova = db.criar_empresa(nome, nicho, cores, briefing, webhook.strip(), tom, regras, whatsapp.strip())
+                    nova = db.criar_empresa(nome, nicho, cores, briefing, "", tom, regras, whatsapp.strip())
                     if logo is not None:
                         db.enviar_logo(nova["id"], preparar_logo(logo))
-                    db.registrar_evento(nova["id"], "tenant.created", "Empresa cadastrada")
+                    elif sug.get("logo_bytes"):
+                        db.enviar_logo(nova["id"], sug["logo_bytes"])
+                    db.registrar_evento(nova["id"], "tenant.created",
+                                        "Empresa cadastrada" + (" (com o assistente de IA)" if sug else ""))
+                    st.session_state.pop("sug_nova", None)
                     st.success(f"Empresa '{nova['name']}' cadastrada. Selecione-a na barra lateral.")
                 except Exception as err:  # noqa: BLE001
                     st.error(f"Não foi possível cadastrar: {erro_seguro(err)}")
@@ -1340,6 +1428,8 @@ def revisar_campanha(empresa: dict, g: dict, briefing: str, legenda_final: str |
     """Editor de marketing: revisa texto, mídia (imagem/vídeo) e fluxo de WhatsApp. Devolve (revisao|None, erro)."""
     if not g.get("conteudo"):
         return None, "A campanha não veio no formato esperado; não há o que revisar automaticamente."
+    if g.get("briefing_campanha"):
+        briefing = f"{briefing or ''}\n\nBRIEFING DESTA CAMPANHA (conferido pela equipe):\n{g['briefing_campanha']}"
     conteudo = g["conteudo"]
     if legenda_final is not None:
         conteudo = dict(conteudo, legendas=[{"titulo": "Legenda final", "texto": legenda_final}])
@@ -1711,6 +1801,82 @@ def mesa_carrossel(e: dict, g: dict, logo_bytes, posicao: str) -> None:
             st.rerun()
 
 
+def _textos_dos_documentos(arquivos) -> str:
+    partes = []
+    for d in arquivos or []:
+        texto, _erro = extrair_texto_documento(d.getvalue(), d.name)
+        if texto:
+            partes.append(f"--- DOCUMENTO: {d.name} ---\n{texto}")
+    return "\n".join(partes)[:MAX_CHARS_DOCUMENTOS]
+
+
+def organizador_de_pedido(e: dict) -> None:
+    """Agente 1: transforma o pedido bagunçado em briefing e preenche os campos da tela (a equipe confere)."""
+    k = lambda nome: f"cp_{nome}_{e['id']}"  # noqa: E731
+    org = st.session_state.get(k("org"))
+    with st.expander("📥 Cole o pedido do cliente e deixe a IA organizar", expanded=not org):
+        pedido = st.text_area("Pedido do cliente (do jeito que chegou: áudio transcrito, WhatsApp, anotação…)",
+                              height=130, key=k("pedido"),
+                              placeholder="Ex.: oi faz um post pro insta do fgts aquele q antecipa, coloca o zap...")
+        st.caption("Usa também os documentos de apoio anexados mais abaixo. Custo: centavos por clique.")
+        if st.button("🧠 Organizar pedido", type="primary", key=k("org_btn")):
+            if not pedido.strip():
+                st.warning("Cole o pedido do cliente primeiro.")
+            else:
+                docs_txt = _textos_dos_documentos(st.session_state.get(f"cp_docs_{e['id']}"))
+                prompt = pa.montar_prompt_organizador(e, pedido, docs_txt, datetime.now(fuso(e)).strftime("%d/%m/%Y"))
+                try:
+                    with st.spinner("🧠 Organizando o pedido..."):
+                        r = pa.interpretar_organizador(chamar_agente_json(prompt, pa.TEMPERATURA_ORGANIZADOR),
+                                                       pedido, cfg(e, "nicho"))
+                except Exception as err:  # noqa: BLE001
+                    r = None
+                    st.error(f"Falha ao chamar a IA: {erro_seguro(err)}")
+                    db.registrar_evento(e["id"], "ai.brief_failed", erro_seguro(err), nivel="error")
+                if r is None:
+                    st.error("A IA não devolveu o briefing no formato esperado. Tente de novo.")
+                else:
+                    st.session_state[k("org")] = r
+                    st.session_state[k("canal")] = r["canal"]
+                    st.session_state[k("formato")] = r["formato"]
+                    st.session_state[k("tom")] = r["tom"]
+                    st.session_state[k("objetivo")] = r["objetivo"]
+                    st.session_state[k("tema")] = r["tema"]
+                    st.session_state[k("publico")] = r["publico"]
+                    st.session_state[k("texto_midia")] = r["texto_na_arte"]
+                    st.session_state[k("briefing_camp")] = pa.briefing_da_campanha_em_texto(r)
+                    db.registrar_evento(e["id"], "ai.brief_organized", f"Pedido organizado: {r['tema'][:100]}")
+                    st.rerun()
+    if not org:
+        return
+    with st.container(border=True):
+        st.markdown(f"**🧠 Pedido organizado — {org['status']}.** Os campos abaixo já foram preenchidos; "
+                    "confira antes de gerar.")
+        if org.get("perguntas"):
+            st.warning("**Falta responder:**\n" + "\n".join(f"- {q}" for q in org["perguntas"]))
+        if org.get("riscos"):
+            st.error("**Riscos / retirados do pedido:**\n" + "\n".join(f"- {x}" for x in org["riscos"]))
+        if org.get("outras_campanhas_sugeridas"):
+            st.info("**Outras campanhas citadas no pedido (fazer separado):** "
+                    + "; ".join(org["outras_campanhas_sugeridas"]))
+        if org.get("prazo_ou_data"):
+            st.markdown(f"**📅 Prazo ou data:** {org['prazo_ou_data']}")
+        detalhes = []
+        if org.get("deduzido"):
+            detalhes.append("**Deduzido pela IA:** " + "; ".join(org["deduzido"]))
+        if org.get("nao_informado"):
+            detalhes.append("**Não informado:** " + "; ".join(org["nao_informado"]))
+        for a in org.get("avisos_painel") or []:
+            detalhes.append(f"ℹ️ {a}")
+        if detalhes:
+            st.caption("\n\n".join(detalhes))
+        if st.button("🧹 Limpar e começar outro pedido", key=k("org_limpar")):
+            for nome in ("org", "pedido", "tema", "publico", "texto_midia", "briefing_camp",
+                         "canal", "formato", "tom", "objetivo"):
+                st.session_state.pop(k(nome), None)
+            st.rerun()
+
+
 def pagina_campanha() -> None:
     e = empresa
     logo_bytes = baixar_logo(e.get("logo_url") or "")
@@ -1729,25 +1895,37 @@ def pagina_campanha() -> None:
         st.warning(f"Esta empresa está como '{STATUS_EMPRESA.get(e['status'], e['status'])}': "
                    "agendamentos não serão publicados enquanto não estiver ativa.")
 
-    with st.expander("📝 Briefing usado pela IA (alterar aqui vale só para esta campanha)"):
+    organizador_de_pedido(e)
+    k = lambda nome: f"cp_{nome}_{e['id']}"  # noqa: E731  (chaves dos campos que o organizador preenche)
+    org = st.session_state.get(k("org")) or {}
+
+    with st.expander("📝 Briefing institucional usado pela IA (alterar aqui vale só para esta campanha)"):
         briefing = st.text_area("Briefing", value=cfg(e, "briefing"), height=100, key=f"briefing_{e['id']}")
 
     p1, p2, p3, p4 = st.columns(4)
-    canal = p1.selectbox("Canal", CANAIS)
-    formato = p2.selectbox("Formato", FORMATOS)
-    tom_campanha = p3.selectbox("Tom de voz", TONS)
+    canal = p1.selectbox("Canal", CANAIS, key=k("canal"))
+    formato = p2.selectbox("Formato", FORMATOS, key=k("formato"))
+    tom_campanha = p3.selectbox("Tom de voz", TONS, key=k("tom"))
     posicao = POSICOES[p4.selectbox("Posição da logo", list(POSICOES.keys()))]
     gerar_arte = st.checkbox("🎨 Gerar e estampar arte com IA", value=True)
 
     t1, t2 = st.columns(2)
-    tema = t1.text_input("Tema central da campanha *", placeholder="Ex.: Lançamento do 5G, Consignado CLT")
-    publico = t2.text_input("Público-alvo específico (opcional)", placeholder="Ex.: Trabalhadores CLT")
+    tema = t1.text_input("Tema central da campanha *", placeholder="Ex.: Lançamento do 5G, Consignado CLT",
+                         key=k("tema"))
+    publico = t2.text_input("Público-alvo específico (opcional)", placeholder="Ex.: Trabalhadores CLT",
+                            key=k("publico"))
 
     o1, o2 = st.columns(2)
-    objetivo = o1.selectbox("Objetivo da campanha", OBJETIVOS)
+    objetivo = o1.selectbox("Objetivo da campanha", OBJETIVOS, key=k("objetivo"))
     texto_midia_cru = o2.text_input("Texto que deve aparecer na arte/vídeo (opcional)", max_chars=90,
                                     placeholder="Ex.: Consignado CLT: simule sem compromisso",
-                                    help="O redator corrige o português antes de escrever na imagem/vídeo.")
+                                    help="O redator corrige o português antes de escrever na imagem/vídeo.",
+                                    key=k("texto_midia"))
+    briefing_campanha = st.text_area(
+        "🧾 Briefing desta campanha (opcional — o organizador preenche; pode editar)", key=k("briefing_camp"),
+        height=170 if org else 80,
+        placeholder="Produto, mensagem principal, diferenciais, chamada para ação, ressalvas...")
+    ressalvas = "; ".join(org.get("ressalvas_obrigatorias") or [])
     numero_wa, tarja_inicial = "", False
     if objetivo == OBJ_WHATSAPP:
         numero_wa = st.text_input("WhatsApp da empresa (com DDD)", placeholder="Ex.: 21 99999-9999",
@@ -1757,7 +1935,8 @@ def pagina_campanha() -> None:
                                     help="Mostra o número em destaque, ao lado da logo e sem cobrir o texto.")
 
     docs = st.file_uploader("📎 Documentos de apoio (PDF, Word, TXT, CSV) — um ou vários",
-                            type=["pdf", "docx", "txt", "csv", "md"], accept_multiple_files=True)
+                            type=["pdf", "docx", "txt", "csv", "md"], accept_multiple_files=True,
+                            key=f"cp_docs_{e['id']}")
     texto_docs = ""
     if docs:
         partes = []
@@ -1781,10 +1960,11 @@ def pagina_campanha() -> None:
             st.warning("Informe o WhatsApp da empresa com DDD (ex.: 21 99999-9999) para a campanha de conversas.")
         else:
             prompt = montar_prompt(e, briefing, texto_docs, canal, formato, tom_campanha, tema.strip(),
-                                   publico.strip(), objetivo)
+                                   publico.strip(), objetivo, briefing_campanha.strip(), ressalvas)
             try:
-                with st.spinner("🧠 Gerando estratégia com Gemini..."):
-                    config = types.GenerateContentConfig(response_mime_type="application/json", temperature=0.9)
+                with st.spinner("🧠 Diretor de campanha criando com o Gemini..."):
+                    config = types.GenerateContentConfig(response_mime_type="application/json",
+                                                         temperature=pa.TEMPERATURA_DIRETOR)
                     resposta = gerar_texto(prompt, config)
                 texto_bruto = (resposta.text or "") if resposta else ""
             except Exception as err:  # noqa: BLE001
@@ -1837,6 +2017,8 @@ def pagina_campanha() -> None:
                     "avisos_arte": info_arte.get("avisos_arte", []),
                     "revisao_tentada": None, "revisao_final_chave": None,
                     "slides": slides_novos, "up_slides_ids": None,
+                    "briefing_campanha": briefing_campanha.strip(), "ressalvas": ressalvas,
+                    "agentes_versao": pa.VERSAO,
                 }
                 if slides_novos and gerar_arte:
                     _g = st.session_state["geracao"]
@@ -2169,7 +2351,7 @@ def publicar_agora(e: dict, p: dict) -> None:
                                         log=lambda r: _dbg(f"publicar {r['platform']} ok={r['ok']}"))
     st.session_state["res_publicacao"] = res or [{"ok": False, "platform": "fila",
         "mensagem": "Nenhum envio estava pronto na fila (o post pode já ter sido enviado ou estar em espera). "
-                    "Veja os destinos do post e a página Logs."}]
+                    "Veja os destinos do post e a página Métricas e logs."}]
     time.sleep(0.5)
     st.rerun()
 
@@ -2345,7 +2527,7 @@ def _num(v) -> str:
 
 def pagina_metricas() -> None:
     e = empresa
-    st.title(f"📈 Métricas — {e['name']}")
+    st.subheader(f"📈 Métricas — {e['name']}")
     st.caption("Leitura direta da Meta (somente leitura). Nada é alterado nas redes.")
     meta = cliente_meta()
     if not meta:
@@ -2418,9 +2600,17 @@ def pagina_metricas() -> None:
 # ==========================================================================
 # Página: Logs
 # ==========================================================================
+def pagina_metricas_e_logs() -> None:
+    aba_m, aba_l = st.tabs(["📈 Métricas das redes", "🧾 Logs do painel"])
+    with aba_m:
+        pagina_metricas()
+    with aba_l:
+        pagina_logs()
+
+
 def pagina_logs() -> None:
     e = empresa
-    st.title(f"🧾 Logs — {e['name']}")
+    st.subheader(f"🧾 Logs — {e['name']}")
     eventos = db.listar_eventos(e["id"], 150)
     if not eventos:
         st.info("Sem eventos registrados ainda.")
@@ -2448,9 +2638,8 @@ elif pagina == "📊 Criar campanha":
     pagina_campanha()
 elif pagina == "🗂️ Fila de posts":
     pagina_fila()
-elif pagina == "📈 Métricas":
-    pagina_metricas()
+elif pagina == "📈 Métricas e logs":
+    st.title(f"📈 Métricas e logs — {empresa['name']}")
+    pagina_metricas_e_logs()
 elif pagina == "💬 Atendimento":
     atendimento.pagina(db.c, empresa, registrar_evento=db.registrar_evento, erro_seguro=erro_seguro)
-else:
-    pagina_logs()
